@@ -17,6 +17,9 @@ const SCHEMA_SQL = `
   );
   CREATE UNIQUE INDEX IF NOT EXISTS notes_title_lower_idx ON kb.notes (lower(title));
 
+  -- Migration 001 (also in scripts/migrations/001_notes_completed_at.sql): NULL means active.
+  ALTER TABLE kb.notes ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+
   CREATE TABLE IF NOT EXISTS kb.tags (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL UNIQUE
@@ -74,8 +77,21 @@ export async function initSchema(db: Db): Promise<void> {
   const { rows } = await db.query<{ can_ddl: boolean }>(CAN_DDL_SQL);
   if (!rows[0]?.can_ddl) {
     console.log('[kb] Schema kb is owned by another role, skipping schema init');
+    await warnIfMigrationMissing(db);
     return;
   }
   await db.query(SCHEMA_SQL);
   console.log('[kb] Schema kb is ready');
+}
+
+async function warnIfMigrationMissing(db: Db): Promise<void> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'kb' AND table_name = 'notes' AND column_name = 'completed_at'`,
+  );
+  if (rows.length === 0) {
+    console.error(
+      '[kb] Column kb.notes.completed_at is missing. Run scripts/migrations/001_notes_completed_at.sql as the owner of schema kb.',
+    );
+  }
 }

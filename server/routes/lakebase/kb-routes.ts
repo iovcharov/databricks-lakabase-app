@@ -11,8 +11,11 @@ import {
   getNote,
   listNotes,
   listTags,
+  completeNote,
   PRIORITIES,
+  reopenNote,
   SORTS,
+  STATUSES,
   updateNote,
 } from './notes-service';
 import { initSchema } from './schema';
@@ -57,7 +60,9 @@ const ListQuery = z.object({
   tags: z.preprocess(csv, z.array(z.string())),
   priority: z.enum(PRIORITIES).optional(),
   sort: z.enum(SORTS).default('updated'),
+  status: z.enum(STATUSES).default('active'),
 });
+const StatusQuery = z.object({ status: z.enum(STATUSES).default('active') });
 
 const ManualEntryBody = z
   .object({
@@ -150,6 +155,14 @@ export async function setupKnowledgeBaseRoutes(appkit: AppKitWithLakebase): Prom
       '/api/notes/:id',
       handle('Update note', (req) => updateNote(db, getModels(), idParam(req), parse(UpdateNoteBody, req.body))),
     );
+    app.post(
+      '/api/notes/:id/complete',
+      handle('Complete note', (req) => completeNote(db, idParam(req))),
+    );
+    app.post(
+      '/api/notes/:id/reopen',
+      handle('Reopen note', (req) => reopenNote(db, idParam(req))),
+    );
     app.delete(
       '/api/notes/:id',
       handle('Delete note', async (req, res) => {
@@ -160,7 +173,7 @@ export async function setupKnowledgeBaseRoutes(appkit: AppKitWithLakebase): Prom
 
     app.get(
       '/api/tags',
-      handle('List tags', () => listTags(db)),
+      handle('List tags', (req) => listTags(db, parse(StatusQuery, req.query).status)),
     );
 
     app.get(

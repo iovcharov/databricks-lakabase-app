@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import {
   AlertDialog,
@@ -28,12 +28,23 @@ import {
   TabsTrigger,
   Textarea,
 } from '@databricks/appkit-ui/react';
-import { ArrowLeft, Trash2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, RotateCcw, Trash2 } from 'lucide-react';
 import { MarkdownView } from '@/components/MarkdownView';
 import { TagInput } from '@/components/TagInput';
+import { TimeTotal } from '@/components/TimeTotal';
 import { TimeTracker } from '@/components/TimeTracker';
-import { ApiError, api, errorMessage, PRIORITIES, type NoteDetail, type NoteInput, type Priority } from '@/lib/api';
+import {
+  ApiError,
+  api,
+  errorMessage,
+  PRIORITIES,
+  type NoteDetail,
+  type NoteInput,
+  type Priority,
+  type TimeEntry,
+} from '@/lib/api';
 import { formatDateTime, PRIORITY_LABEL } from '@/lib/format';
+import { liveSeconds, totalFromEntries, useNow } from '@/lib/time';
 
 const EMPTY_FORM: NoteInput = { title: '', content: '', priority: 'medium', tags: [] };
 const sameTags = (a: string[], b: string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
@@ -55,6 +66,9 @@ function NotePage({ id }: { id: number | null }) {
   const [saving, setSaving] = useState(false);
   const [createTarget, setCreateTarget] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [entries, setEntries] = useState<TimeEntry[] | null>(null);
+  const [timeError, setTimeError] = useState<string | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
 
   const applyNote = (n: NoteDetail) => {
     setNote(n);
@@ -75,6 +89,45 @@ function NotePage({ id }: { id: number | null }) {
       })
       .catch((err) => setLoadError(errorMessage(err)));
   }, [id]);
+
+  const loadEntries = useCallback(async () => {
+    if (id === null) return;
+    try {
+      setEntries(await api.listTime(id));
+      setTimeError(null);
+    } catch (err) {
+      setTimeError(errorMessage(err));
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void loadEntries();
+  }, [loadEntries]);
+
+  // Prefer the live entry list; fall back to the note's summary fields until it loads.
+  const { finishedSeconds, runningSince } = entries
+    ? totalFromEntries(entries)
+    : { finishedSeconds: note?.tracked_seconds ?? 0, runningSince: note?.running_since ?? null };
+  const now = useNow(runningSince !== null);
+  const totalSeconds = liveSeconds(finishedSeconds, runningSince, now);
+  const completed = Boolean(note?.completed_at);
+
+  // Updates only the completion state, so unsaved edits in the form are kept.
+  const setCompletion = async (complete: boolean) => {
+    if (id === null || !note) return;
+    setStatusBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const result = complete ? await api.completeNote(id) : await api.reopenNote(id);
+      setNote({ ...note, completed_at: result.completed_at });
+      await loadEntries();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setStatusBusy(false);
+    }
+  };
 
   const dirty =
     id === null
@@ -152,7 +205,7 @@ function NotePage({ id }: { id: number | null }) {
     if (id === null) return;
     try {
       await api.deleteNote(id);
-      void navigate('/', { replace: true });
+      void navigate(completed ? '/archive' : '/', { replace: true });
     } catch (err) {
       setError(errorMessage(err));
       setConfirmDelete(false);
@@ -181,14 +234,36 @@ function NotePage({ id }: { id: number | null }) {
     <div className="max-w-6xl mx-auto space-y-4">
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="sm" asChild>
-          <Link to="/"><ArrowLeft className="h-4 w-4" /> Notes</Link>
+          {completed ? (
+            <Link to="/archive"><ArrowLeft className="h-4 w-4" /> Archive</Link>
+          ) : (
+            <Link to="/"><ArrowLeft className="h-4 w-4" /> Notes</Link>
+          )}
         </Button>
         {note && (
           <span className="text-xs text-muted-foreground">
             Created {formatDateTime(note.created_at)} · Updated {formatDateTime(note.updated_at)}
           </span>
         )}
+        {id !== null && (
+          <TimeTotal
+            seconds={totalSeconds}
+            running={runningSince !== null}
+            label="Total"
+            className="ml-auto rounded-md border px-3 py-1 text-sm"
+          />
+        )}
       </div>
+
+      {note?.completed_at && (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/50 px-4 py-2 text-sm">
+          <CheckCircle2 className="h-4 w-4 text-success" />
+          <span>Completed on {formatDateTime(note.completed_at)}. This note is in the Archive.</span>
+          <Button size="sm" variant="outline" className="ml-auto" disabled={statusBusy} onClick={() => void setCompletion(false)}>
+            <RotateCcw className="h-4 w-4" /> Reopen
+          </Button>
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
         <Card>
@@ -253,6 +328,11 @@ function NotePage({ id }: { id: number | null }) {
               {dirty && id !== null && (
                 <Button variant="ghost" disabled={saving} onClick={() => note && applyNote(note)}>Discard changes</Button>
               )}
+              {id !== null && !completed && (
+                <Button variant="outline" disabled={statusBusy} onClick={() => void setCompletion(true)}>
+                  <CheckCircle2 className="h-4 w-4" /> Complete
+                </Button>
+              )}
               {id !== null && (
                 <Button variant="ghost" className="ml-auto text-muted-foreground hover:text-destructive" onClick={() => setConfirmDelete(true)}>
                   <Trash2 className="h-4 w-4" /> Delete
@@ -264,7 +344,17 @@ function NotePage({ id }: { id: number | null }) {
         </Card>
 
         <div className="space-y-6">
-          {id !== null && <TimeTracker noteId={id} />}
+          {id !== null && (
+            <TimeTracker
+              noteId={id}
+              entries={entries}
+              totalSeconds={totalSeconds}
+              now={now}
+              loadError={timeError}
+              completed={completed}
+              onChanged={loadEntries}
+            />
+          )}
 
           {note && (
             <Card>

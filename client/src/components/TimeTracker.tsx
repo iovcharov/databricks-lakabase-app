@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Button,
   Card,
@@ -10,25 +10,26 @@ import {
   Skeleton,
 } from '@databricks/appkit-ui/react';
 import { Pencil, Play, Square, Trash2 } from 'lucide-react';
+import { TimeTotal } from '@/components/TimeTotal';
 import { api, errorMessage, type TimeEntry } from '@/lib/api';
 import { formatDateTime, formatDuration, toLocalInputValue } from '@/lib/format';
+import { entrySeconds } from '@/lib/time';
 
-const entrySeconds = (e: TimeEntry, now: number) =>
-  ((e.ended_at ? new Date(e.ended_at).getTime() : now) - new Date(e.started_at).getTime()) / 1000;
-
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return undefined;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
+interface TimeTrackerProps {
+  noteId: number;
+  /** Owned by the note page so the header total and this card always agree. */
+  entries: TimeEntry[] | null;
+  totalSeconds: number;
+  now: number;
+  loadError: string | null;
+  completed: boolean;
+  /** Reloads entries after any change. */
+  onChanged: () => Promise<void>;
 }
 
-export function TimeTracker({ noteId }: { noteId: number }) {
-  const [entries, setEntries] = useState<TimeEntry[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+export function TimeTracker({ noteId, entries, totalSeconds, now, loadError, completed, onChanged }: TimeTrackerProps) {
+  const [actionError, setActionError] = useState<string | null>(null);
+  const error = actionError ?? loadError;
   const [busy, setBusy] = useState(false);
   const [manualStart, setManualStart] = useState(() => toLocalInputValue(new Date()));
   const [manualMinutes, setManualMinutes] = useState('30');
@@ -36,32 +37,19 @@ export function TimeTracker({ noteId }: { noteId: number }) {
   const [editing, setEditing] = useState<{ id: number; start: string; end: string; comment: string } | null>(null);
 
   const running = entries?.find((e) => e.ended_at === null);
-  const now = useNow(Boolean(running));
-  const total = (entries ?? []).reduce((sum, e) => sum + entrySeconds(e, now), 0);
-
-  const load = useCallback(async () => {
-    try {
-      setEntries(await api.listTime(noteId));
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }, [noteId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
+    setActionError(null);
     try {
       await fn();
-      await load();
       return true;
     } catch (err) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
       return false;
     } finally {
+      // Refresh after failures too, e.g. when another tab already stopped the timer.
+      await onChanged();
       setBusy(false);
     }
   };
@@ -70,7 +58,7 @@ export function TimeTracker({ noteId }: { noteId: number }) {
     e.preventDefault();
     const minutes = Number(manualMinutes);
     if (!manualStart || !(minutes > 0)) {
-      setError('Enter a start time and a positive duration');
+      setActionError('Enter a start time and a positive duration');
       return;
     }
     const ok = await act(() =>
@@ -100,9 +88,7 @@ export function TimeTracker({ noteId }: { noteId: number }) {
       <CardHeader>
         <CardTitle className="flex items-center justify-between text-base">
           <span>Time tracked</span>
-          <span className="tabular-nums" aria-live="polite">
-            {entries ? formatDuration(total) : '…'}
-          </span>
+          {entries ? <TimeTotal seconds={totalSeconds} running={Boolean(running)} /> : <span>…</span>}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -113,10 +99,11 @@ export function TimeTracker({ noteId }: { noteId: number }) {
             <Square className="h-4 w-4" /> Stop timer ({formatDuration(entrySeconds(running, now))})
           </Button>
         ) : (
-          <Button className="w-full" disabled={busy || !entries} onClick={() => void act(() => api.startTimer(noteId))}>
+          <Button className="w-full" disabled={busy || !entries || completed} onClick={() => void act(() => api.startTimer(noteId))}>
             <Play className="h-4 w-4" /> Start timer
           </Button>
         )}
+        {completed && <p className="text-xs text-muted-foreground">This note is completed. Reopen it to start the timer. You can still add or correct entries.</p>}
 
         <form onSubmit={(e) => void addManual(e)} className="space-y-2 border-t pt-4">
           <p className="text-sm font-medium">Add time manually</p>

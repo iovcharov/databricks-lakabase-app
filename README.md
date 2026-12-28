@@ -4,7 +4,8 @@ A knowledge-base note-taking app on Databricks Apps, built with [AppKit](https:/
 
 **Features:**
 - **Notes** in Markdown with edit and preview modes, in a single shared knowledge base
-- **Time tracking** per note: start/stop timer plus manual entries
+- **Time tracking** per note: start/stop timer plus manual entries. The total (finished entries plus the running timer, counting up live) is shown in the note header and on every list row.
+- **Completing notes**: Complete stops the note's timer and moves it to the **Archive** view, which shows the completion date and total time. Archived notes can be reopened or deleted, and the assistant still searches them and marks completed sources.
 - **Prioritization**: Low, Medium, High, Urgent
 - **Tagging**: free-form tags, filterable (notes must have all selected tags)
 - **Interconnected notes**: `[[Note Title]]` or `[[Note Title|label]]` wiki-links with a backlinks panel. Renaming a note rewrites links to it in other notes.
@@ -18,6 +19,7 @@ A knowledge-base note-taking app on Databricks Apps, built with [AppKit](https:/
 - All tables live in the Postgres schema `kb`, created at startup (`server/routes/lakebase/schema.ts`). It requires the `vector` extension.
 - Notes are split into chunks of about 800 tokens with 100 overlap. Each chunk is prefixed with the note title and embedded with `databricks-gte-large-en` (1024 dims) on every save. If embedding fails, the save is rolled back.
 - The assistant retrieves the 6 most similar chunks and answers with `databricks-meta-llama-3-3-70b-instruct`.
+- With every question, the assistant also gets each note's tags, priority, status and tracked time (including running timers and archived notes), and totals per status, priority and tag. All of these are computed in SQL (`server/routes/lakebase/metadata.ts`), so the model quotes totals instead of adding times. Tag, priority, completion and time changes don't re-embed notes.
 
 ## Prerequisites
 
@@ -133,6 +135,15 @@ Run the production build:
 npm start
 ```
 
+## Tests
+
+```bash
+npm test                      # unit tests
+KB_DB_TESTS=1 npm test        # also runs the metadata SQL tests against Lakebase (temp tables, rolled back)
+```
+
+The database tests use the connection settings in `.env` and your Databricks CLI login.
+
 ## Code Quality
 
 There are a few commands to help you with code quality:
@@ -173,7 +184,17 @@ The `vector` extension must exist in the Lakebase database. Run this once as a r
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
 
-### 3. Deploy
+### 3. Run database migrations
+
+The app's service principal doesn't own `kb`, so it can't alter tables. Before deploying a version that needs a new migration, run the scripts in [`scripts/migrations/`](scripts/migrations/) in order, as the owner of `kb`. They're safe to run more than once and keep existing data. Starting the app locally as the owner also applies them.
+
+```bash
+psql "<connection string>" -f scripts/migrations/001_notes_completed_at.sql
+```
+
+If a migration is missing, the deployed app logs `[kb] Column kb.notes.completed_at is missing`.
+
+### 4. Deploy
 
 Deploy and start the app with a single command:
 
@@ -183,13 +204,13 @@ databricks apps deploy
 
 `databricks apps deploy` validates the project, deploys it, starts the app, and prints its URL.
 
-### 4. Grant the app's service principal access to `kb`
+### 5. Grant the app's service principal access to `kb`
 
 The `kb` schema is created by whichever role starts the app first. If that was your user during local development, the app's service principal can't read it until you grant access. Run [`scripts/grant-app-sp.sql`](scripts/grant-app-sp.sql) as the schema owner, as described in the script's header. Re-run it if new tables are added by a role other than the service principal.
 
 Symptoms of missing grants: API calls return 500, and the app logs show `permission denied for schema kb`.
 
-### 5. Smoke test
+### 6. Smoke test
 
 Create a note, link it to another note with `[[Title]]`, rename it, and ask the assistant a question.
 
@@ -213,7 +234,7 @@ databricks apps deploy -t prod
 * server/          # Express backend
   * server.ts      # Server entry point
   * routes/lakebase/  # Knowledge-base API, schema, RAG and model client
-* scripts/         # grant-app-sp.sql (service principal grants for schema kb)
+* scripts/         # grant-app-sp.sql (service principal grants for schema kb), migrations/
 * shared/          # Shared types
 * databricks.yml   # Bundle configuration
 * app.yaml         # App configuration

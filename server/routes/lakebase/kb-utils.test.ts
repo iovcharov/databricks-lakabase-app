@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import type { QueryResultRow } from 'pg';
+import { describe, expect, it, vi } from 'vitest';
+import { excerptLabel } from './assistant-service';
 import { chunkNote } from './chunking';
+import type { DbPool, TxClient } from './db';
+import { formatMetadataContext, type KnowledgeBaseMetadata } from './metadata';
+import type { ModelClient } from './models';
+import { updateNote } from './notes-service';
 import { parseWikiLinks, renameWikiLinks } from './wikilinks';
 
 describe('parseWikiLinks', () => {
@@ -41,5 +47,84 @@ describe('chunkNote', () => {
 
   it('produces a single title-only chunk for an empty note', () => {
     expect(chunkNote('Empty', '   ')).toEqual(['Title: Empty']);
+  });
+});
+
+describe('excerptLabel', () => {
+  it('marks excerpts from completed notes with the completion date', () => {
+    expect(excerptLabel(2, 'Old Project', '2026-12-20T15:30:00Z')).toBe(
+      '[2] (from note "Old Project", completed on 2026-12-20)',
+    );
+  });
+
+  it('leaves excerpts from active notes unmarked', () => {
+    expect(excerptLabel(1, 'Live Project', null)).toBe('[1] (from note "Live Project")');
+  });
+});
+
+describe('formatMetadataContext', () => {
+  const meta: KnowledgeBaseMetadata = {
+    as_of: new Date('2026-12-28T12:00:00Z'),
+    notes: [
+      { id: 2, title: 'Beta', priority: 'medium', tags: ['personal'], completed_at: new Date('2026-12-27T10:00:00Z'), seconds: 3725, running: false },
+      { id: 3, title: 'Gamma', priority: 'high', tags: [], completed_at: null, seconds: 150, running: true },
+    ],
+    totals: [
+      { dimension: 'overall', key: 'all notes', notes: 2, seconds: 3875 },
+      { dimension: 'tag', key: '(untagged)', notes: 1, seconds: 150 },
+      { dimension: 'tag', key: 'personal', notes: 1, seconds: 3725 },
+    ],
+  };
+
+  it('gives each note one number and maps numbers back to notes', () => {
+    const { text, refs, numberOf } = formatMetadataContext(meta);
+    expect(text).toContain('[1] "Beta" | status: completed on 2026-12-27 | priority: medium | tags: #personal | tracked: 1h 02m 05s');
+    expect(text).toContain('[2] "Gamma" | status: active | priority: high | tags: (no tags) | tracked: 2m 30s (includes a running timer)');
+    expect(refs.get(1)?.id).toBe(2);
+    expect(numberOf.get(3)).toBe(2);
+  });
+
+  it('passes the SQL totals through unchanged and lists the notes each total counts', () => {
+    const { text } = formatMetadataContext(meta);
+    expect(text).toContain('- All notes (each note counted once): 2 notes, 1h 04m 35s, counts [1][2]');
+    expect(text).toContain('- Tag #personal: 1 note, 1h 02m 05s, counts [1]');
+    expect(text).toContain('- Notes without tags: 1 note, 2m 30s, counts [2]');
+    expect(text.indexOf('Tag #personal')).toBeLessThan(text.indexOf('Notes without tags'));
+  });
+});
+
+describe('updateNote embeddings', () => {
+  /** Records every SQL statement; the row lock returns one existing note. */
+  function fakePool() {
+    const queries: string[] = [];
+    async function query<R extends QueryResultRow>(text: string): Promise<{ rows: R[] }> {
+      queries.push(text);
+      const isNoteLock = text.includes('FOR UPDATE') && text.includes('SELECT title, content, priority');
+      const rows: QueryResultRow[] = isNoteLock ? [{ title: 'Note', content: 'Body', priority: 'medium' }] : [];
+      return { rows: rows as R[] };
+    }
+    const client: TxClient = { query, release: () => undefined };
+    const pool: DbPool = { query, connect: async () => client };
+    return { pool, queries };
+  }
+  function fakeModels() {
+    const embed = vi.fn(async (texts: string[]) => texts.map(() => Array<number>(1024).fill(0)));
+    const models: ModelClient = { embed, chat: async () => '' };
+    return { models, embed };
+  }
+
+  it('does not re-embed when only tags or priority change', async () => {
+    const { pool, queries } = fakePool();
+    const { models, embed } = fakeModels();
+    await updateNote(pool, models, 1, { tags: ['personal'], priority: 'high' });
+    expect(embed).not.toHaveBeenCalled();
+    expect(queries.some((q) => q.includes('note_chunks'))).toBe(false);
+  });
+
+  it('re-embeds when the content changes', async () => {
+    const { pool } = fakePool();
+    const { models, embed } = fakeModels();
+    await updateNote(pool, models, 1, { content: 'New body' });
+    expect(embed).toHaveBeenCalledOnce();
   });
 });

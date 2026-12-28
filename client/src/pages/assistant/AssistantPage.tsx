@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import {
   Alert,
   AlertDescription,
+  Badge,
   Button,
   Card,
   CardContent,
@@ -43,9 +44,9 @@ function loadHistory(): Message[] {
 
 /** One entry per cited note, listing the excerpt numbers that pointed at it. */
 function citedNotes(sources: Source[]) {
-  const byNote = new Map<number, { note_id: number; title: string; indices: number[] }>();
+  const byNote = new Map<number, { note_id: number; title: string; completed_at: string | null; indices: number[] }>();
   for (const s of sources.filter((x) => x.cited)) {
-    const entry = byNote.get(s.note_id) ?? { note_id: s.note_id, title: s.title, indices: [] };
+    const entry = byNote.get(s.note_id) ?? { note_id: s.note_id, title: s.title, completed_at: s.completed_at, indices: [] };
     entry.indices.push(s.index);
     byNote.set(s.note_id, entry);
   }
@@ -191,6 +192,11 @@ function Citations({ sources }: { sources: Source[] }) {
           <li key={c.note_id} className="text-sm">
             <span className="text-muted-foreground tabular-nums mr-2">{c.indices.map((n) => `[${n}]`).join('')}</span>
             <Link to={`/notes/${c.note_id}`} className="text-primary underline-offset-4 hover:underline">{c.title}</Link>
+            {c.completed_at && (
+              <Badge variant="outline" className="ml-2" title={`Completed on ${new Date(c.completed_at).toLocaleDateString()}`}>
+                Completed
+              </Badge>
+            )}
           </li>
         ))}
       </ul>

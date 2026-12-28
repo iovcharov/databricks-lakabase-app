@@ -23,11 +23,18 @@ export async function listEntries(db: Db, noteId: number) {
 export function startTimer(db: Db, noteId: number) {
   return run(
     async () => {
+      // FOR SHARE makes a concurrent completeNote either finish first (no row inserted)
+      // or see this timer and stop it.
       const { rows } = await db.query(
-        `INSERT INTO kb.time_entries (note_id, started_at) VALUES ($1, NOW()) RETURNING ${ENTRY_COLUMNS}`,
+        `INSERT INTO kb.time_entries (note_id, started_at)
+         SELECT id, NOW() FROM kb.notes WHERE id = $1 AND completed_at IS NULL FOR SHARE
+         RETURNING ${ENTRY_COLUMNS}`,
         [noteId],
       );
-      return rows[0];
+      if (rows.length > 0) return rows[0];
+      const note = await db.query('SELECT 1 FROM kb.notes WHERE id = $1', [noteId]);
+      if (note.rows.length === 0) throw notFound('Note');
+      throw new HttpError(409, 'This note is completed. Reopen it to track time.');
     },
     { ...NOTE_FK, '23505': 'A timer is already running for this note' },
   );

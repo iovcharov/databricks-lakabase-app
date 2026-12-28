@@ -36,6 +36,9 @@ function NavLinks({ className, linkClass, onClick }: { className?: string; linkC
       <NavLink to="/" end className={({ isActive }) => linkClass({ isActive: isActive || notesActive })} onClick={onClick}>
         Notes
       </NavLink>
+      <NavLink to="/archive" className={linkClass} onClick={onClick}>
+        Archive
+      </NavLink>
       <NavLink to="/assistant" className={linkClass} onClick={onClick}>
         Assistant
       </NavLink>
@@ -83,7 +86,8 @@ const router = createBrowserRouter([
   {
     element: <Layout />,
     children: [
-      { path: '/', element: <NotesListPage /> },
+      { path: '/', element: <NotesListPage key="active" view="active" /> },
+      { path: '/archive', element: <NotesListPage key="archive" view="archive" /> },
       { path: '/notes/:id', element: <NotePageRoute /> },
       { path: '/assistant', element: <AssistantPage /> },
     ],

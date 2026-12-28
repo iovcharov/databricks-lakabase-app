@@ -1,8 +1,10 @@
 export const PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const;
 export type Priority = (typeof PRIORITIES)[number];
 
-export const SORTS = ['updated', 'created', 'title', 'priority'] as const;
+export const SORTS = ['updated', 'created', 'title', 'priority', 'completed'] as const;
 export type NoteSort = (typeof SORTS)[number];
+
+export type NoteStatus = 'active' | 'completed';
 
 export interface NoteSummary {
   id: number;
@@ -10,6 +12,7 @@ export interface NoteSummary {
   priority: Priority;
   created_at: string;
   updated_at: string;
+  completed_at: string | null;
   excerpt: string;
   tags: string[];
   tracked_seconds: number;
@@ -58,6 +61,7 @@ export interface Source {
   title: string;
   excerpt: string;
   cited: boolean;
+  completed_at: string | null;
 }
 
 export interface AskResult {
@@ -99,6 +103,7 @@ export interface ListParams {
   tags?: string[];
   priority?: Priority;
   sort?: NoteSort;
+  status?: NoteStatus;
 }
 
 export const api = {
@@ -108,6 +113,7 @@ export const api = {
     if (params.tags?.length) search.set('tags', params.tags.join(','));
     if (params.priority) search.set('priority', params.priority);
     if (params.sort) search.set('sort', params.sort);
+    if (params.status) search.set('status', params.status);
     return request<NoteSummary[]>('GET', `/api/notes?${search}`);
   },
   getNote: (id: number) => request<NoteDetail>('GET', `/api/notes/${id}`),
@@ -117,7 +123,9 @@ export const api = {
   updateNote: (id: number, patch: Partial<NoteInput>) =>
     request<{ id: number; updated_linking_notes: number }>('PATCH', `/api/notes/${id}`, patch),
   deleteNote: (id: number) => request<void>('DELETE', `/api/notes/${id}`),
-  listTags: () => request<TagCount[]>('GET', '/api/tags'),
+  completeNote: (id: number) => request<{ id: number; completed_at: string }>('POST', `/api/notes/${id}/complete`),
+  reopenNote: (id: number) => request<{ id: number; completed_at: null }>('POST', `/api/notes/${id}/reopen`),
+  listTags: (status: NoteStatus) => request<TagCount[]>('GET', `/api/tags?status=${status}`),
 
   listTime: (noteId: number) => request<TimeEntry[]>('GET', `/api/notes/${noteId}/time`),
   startTimer: (noteId: number) => request<TimeEntry>('POST', `/api/notes/${noteId}/time/start`),

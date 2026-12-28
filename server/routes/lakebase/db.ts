@@ -1,4 +1,4 @@
-import type { PoolClient, QueryResultRow } from 'pg';
+import type { QueryResultRow } from 'pg';
 
 export interface Db {
   query<R extends QueryResultRow = QueryResultRow>(
@@ -7,11 +7,16 @@ export interface Db {
   ): Promise<{ rows: R[] }>;
 }
 
-export interface DbPool extends Db {
-  connect(): Promise<PoolClient>;
+/** The subset of pg.PoolClient used inside transactions. */
+export interface TxClient extends Db {
+  release(): void;
 }
 
-export async function withTransaction<T>(pool: DbPool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+export interface DbPool extends Db {
+  connect(): Promise<TxClient>;
+}
+
+export async function withTransaction<T>(pool: DbPool, fn: (client: TxClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
