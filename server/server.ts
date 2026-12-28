@@ -1,5 +1,5 @@
 import { createApp, lakebase, server } from '@databricks/appkit';
-import { setupSampleLakebaseRoutes } from './routes/lakebase/todo-routes';
+import { setupKnowledgeBaseRoutes } from './routes/lakebase/kb-routes';
 
 createApp({
   plugins: [
@@ -7,6 +7,6 @@ createApp({
     server(),
   ],
   async onPluginsReady(appkit) {
-    await setupSampleLakebaseRoutes(appkit);
+    await setupKnowledgeBaseRoutes(appkit);
   },
 }).catch(console.error);

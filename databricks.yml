@@ -2,6 +2,12 @@ bundle:
   name: myfirstdb-lakebase-app
 
 variables:
+  embedding_endpoint:
+    description: Model Serving endpoint used to embed note chunks (must return 1024-dim vectors).
+    default: databricks-gte-large-en
+  chat_endpoint:
+    description: Model Serving endpoint used by the RAG assistant.
+    default: databricks-meta-llama-3-3-70b-instruct
   postgres_branch:
     description: Full Lakebase Postgres branch resource name. Obtain by running `databricks postgres list-branches {project-name}`, select the desired item from the output array and use its .name value. Requires the project resource name.
   postgres_database:
@@ -11,7 +17,7 @@ resources:
   apps:
     app:
       name: "myfirstdb-lakebase-app"
-      description: "A Databricks app connected to Lakebase"
+      description: "Knowledge-base notes with time tracking, tags, wiki-links and a RAG assistant"
       source_code_path: ./
 
       # Start the app automatically on deploy.
@@ -28,6 +34,14 @@ resources:
             branch: ${var.postgres_branch}
             database: ${var.postgres_database}
             permission: CAN_CONNECT_AND_CREATE
+        - name: embedding-endpoint
+          serving_endpoint:
+            name: ${var.embedding_endpoint}
+            permission: CAN_QUERY
+        - name: chat-endpoint
+          serving_endpoint:
+            name: ${var.chat_endpoint}
+            permission: CAN_QUERY
 
 targets:
   default:

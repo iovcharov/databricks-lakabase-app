@@ -1,10 +1,23 @@
 # myfirstdb-lakebase-app
 
-A Databricks App powered by [AppKit](https://developers.databricks.com/docs/appkit/v0/), featuring React, TypeScript, and Tailwind CSS.
+A knowledge-base note-taking app on Databricks Apps, built with [AppKit](https://developers.databricks.com/docs/appkit/v0/), React, TypeScript, and Tailwind CSS.
+
+**Features:**
+- **Notes** in Markdown with edit and preview modes, in a single shared knowledge base
+- **Time tracking** per note: start/stop timer plus manual entries
+- **Prioritization**: Low, Medium, High, Urgent
+- **Tagging**: free-form tags, filterable (notes must have all selected tags)
+- **Interconnected notes**: `[[Note Title]]` or `[[Note Title|label]]` wiki-links with a backlinks panel. Renaming a note rewrites links to it in other notes.
+- **Assistant**: read-only Q&A over your notes with citations, using RAG over pgvector embeddings in Lakebase
 
 **Enabled plugins:**
 - **Lakebase** -- Fully managed Postgres database for transactional (OLTP) workloads on Databricks
 - **Server** -- Express HTTP server with static file serving and Vite dev mode
+
+**Data and models:**
+- All tables live in the Postgres schema `kb`, created at startup (`server/routes/lakebase/schema.ts`). It requires the `vector` extension.
+- Notes are split into chunks of about 800 tokens with 100 overlap. Each chunk is prefixed with the note title and embedded with `databricks-gte-large-en` (1024 dims) on every save. If embedding fails, the save is rolled back.
+- The assistant retrieves the 6 most similar chunks and answers with `databricks-meta-llama-3-3-70b-instruct`.
 
 ## Prerequisites
 
@@ -33,6 +46,17 @@ DATABRICKS_APP_PORT=8000
 #### Lakebase Configuration
 
 The Lakebase plugin requires additional environment variables for PostgreSQL connectivity. To learn how to configure the Lakebase plugin, see the [Lakebase plugin documentation](https://developers.databricks.com/docs/appkit/v0/plugins/lakebase).
+
+#### Model Serving Configuration
+
+The app calls two Model Serving endpoints. Set their names in `.env` for local development. When deployed, `app.yaml` injects them from the `embedding-endpoint` and `chat-endpoint` app resources in `databricks.yml`.
+
+```env
+EMBEDDING_ENDPOINT=databricks-gte-large-en
+CHAT_ENDPOINT=databricks-meta-llama-3-3-70b-instruct
+```
+
+Locally, the endpoints are called with your CLI profile (`DATABRICKS_CONFIG_PROFILE`). When deployed, they are called as the app's service principal.
 
 ### CLI Authentication
 
@@ -141,7 +165,15 @@ targets:
 
 Make sure to replace all placeholder values in `databricks.yml` with your actual resource IDs.
 
-### 2. Deploy
+### 2. Enable pgvector
+
+The `vector` extension must exist in the Lakebase database. Run this once as a role with sufficient privileges:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+### 3. Deploy
 
 Deploy and start the app with a single command:
 
@@ -150,6 +182,16 @@ databricks apps deploy
 ```
 
 `databricks apps deploy` validates the project, deploys it, starts the app, and prints its URL.
+
+### 4. Grant the app's service principal access to `kb`
+
+The `kb` schema is created by whichever role starts the app first. If that was your user during local development, the app's service principal can't read it until you grant access. Run [`scripts/grant-app-sp.sql`](scripts/grant-app-sp.sql) as the schema owner, as described in the script's header. Re-run it if new tables are added by a role other than the service principal.
+
+Symptoms of missing grants: API calls return 500, and the app logs show `permission denied for schema kb`.
+
+### 5. Smoke test
+
+Create a note, link it to another note with `[[Title]]`, rename it, and ask the assistant a question.
 
 ### Deploy to Production
 
@@ -170,7 +212,8 @@ databricks apps deploy -t prod
   * public/        # Static assets
 * server/          # Express backend
   * server.ts      # Server entry point
-  * routes/        # Routes
+  * routes/lakebase/  # Knowledge-base API, schema, RAG and model client
+* scripts/         # grant-app-sp.sql (service principal grants for schema kb)
 * shared/          # Shared types
 * databricks.yml   # Bundle configuration
 * app.yaml         # App configuration
