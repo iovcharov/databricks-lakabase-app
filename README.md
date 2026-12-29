@@ -1,249 +1,234 @@
-# myfirstdb-lakebase-app
+# Knowledge Base
 
-A knowledge-base note-taking app on Databricks Apps, built with [AppKit](https://developers.databricks.com/docs/appkit/v0/), React, TypeScript, and Tailwind CSS.
+A note-taking app with time tracking and a retrieval-augmented (RAG) assistant, built on **Databricks Apps**, **Lakebase Postgres** with `pgvector`, and **Model Serving**.
 
-**Features:**
-- **Notes** in Markdown with edit and preview modes, in a single shared knowledge base
-- **Time tracking** per note: start/stop timer plus manual entries. The total (finished entries plus the running timer, counting up live) is shown in the note header and on every list row.
-- **Completing notes**: Complete stops the note's timer and moves it to the **Archive** view, which shows the completion date and total time. Archived notes can be reopened or deleted, and the assistant still searches them and marks completed sources.
-- **Prioritization**: Low, Medium, High, Urgent
-- **Tagging**: free-form tags, filterable (notes must have all selected tags)
-- **Interconnected notes**: `[[Note Title]]` or `[[Note Title|label]]` wiki-links with a backlinks panel. Renaming a note rewrites links to it in other notes.
-- **Assistant**: read-only Q&A over your notes with citations, using RAG over pgvector embeddings in Lakebase
+It started as the Lakebase todo starter template and was extended for the Databricks AppQuest challenge with the help of an AI coding agent. The design notes are in [`PLAN.md`](PLAN.md).
 
-**Enabled plugins:**
-- **Lakebase** -- Fully managed Postgres database for transactional (OLTP) workloads on Databricks
-- **Server** -- Express HTTP server with static file serving and Vite dev mode
+## Features
 
-**Data and models:**
-- All tables live in the Postgres schema `kb`, created at startup (`server/routes/lakebase/schema.ts`). It requires the `vector` extension.
-- Notes are split into chunks of about 800 tokens with 100 overlap. Each chunk is prefixed with the note title and embedded with `databricks-gte-large-en` (1024 dims) on every save. If embedding fails, the save is rolled back.
-- The assistant retrieves the 6 most similar chunks and answers with `databricks-meta-llama-3-3-70b-instruct`.
-- With every question, the assistant also gets each note's tags, priority, status and tracked time (including running timers and archived notes), and totals per status, priority and tag. All of these are computed in SQL (`server/routes/lakebase/metadata.ts`), so the model quotes totals instead of adding times. Tag, priority, completion and time changes don't re-embed notes.
+- **Markdown notes** with edit and preview modes, search, and sorting
+- **Tags** (free-form, filterable) and **priorities** (`low`, `medium`, `high`, `urgent`)
+- **Wiki links**: `[[Note Title]]` or `[[Note Title|label]]`, with backlinks. Renaming a note updates the links to it.
+- **Time tracking**: a start/stop timer and manual entries, with a total per note
+- **Archive**: completing a note stops its timer and moves it out of the active list. It can be reopened.
+- **Assistant**: read-only Q&A over your notes, with citations. It also answers questions about time, tags, priority and status.
 
-## Prerequisites
+> All notes form one shared knowledge base. Anyone with access to the app can read, edit and delete them.
 
-- Node.js v22+ and npm
-- Databricks CLI (for deployment)
-- Access to a Databricks workspace
+## Architecture
 
-## Databricks Authentication
+```mermaid
+flowchart LR
+  UI[React client] -->|REST /api| API[Node.js server<br/>AppKit + Express]
+  API -->|SQL| DB[(Lakebase Postgres<br/>schema kb, pgvector)]
+  API -->|embeddings| EMB[databricks-gte-large-en]
+  API -->|chat| LLM[databricks-meta-llama-3-3-70b-instruct]
+```
 
-### Local Development
+| Layer | Technology |
+|---|---|
+| Frontend | React, TypeScript, Vite, Tailwind CSS, React Router |
+| Backend | Node.js, TypeScript, Express (through Databricks AppKit), Zod |
+| Database | Lakebase Postgres, `pgvector` with an HNSW cosine index |
+| AI | Databricks Model Serving |
+| Deployment | Databricks Apps, Declarative Automation Bundles (`databricks.yml`) |
 
-For local development, configure your environment variables by creating a `.env` file:
+## How it works
+
+### Saving a note
+
+Creating a note, or changing its title or content, runs in one database transaction:
+
+1. Save the note and its tags.
+2. Parse `[[links]]` into `kb.note_links`.
+3. Split the content into chunks of about 800 tokens with a 100-token overlap (estimated as 4 characters per token). Each chunk starts with the note title.
+4. Embed the chunks (1024 dimensions) and store them in `kb.note_chunks`.
+
+If embedding fails, the whole save is rolled back, so notes and vectors stay consistent. Deleting a note also deletes its chunks. Changing only tags, priority, status or time does not re-embed.
+
+### Asking the assistant
+
+1. The question is embedded, and the 6 closest chunks are selected by cosine distance.
+2. In parallel, SQL collects each note's status, priority, tags and tracked time, plus totals. Archived notes are included.
+3. The model receives the instructions, the last 10 chat messages, the chunks, the metadata and the question.
+4. The `[n]` citations in the answer are mapped back to notes.
+
+Time totals are calculated in SQL, not by the model, which is instructed to quote them exactly.
+
+## Data model
+
+```mermaid
+erDiagram
+  notes ||--o{ note_tags : has
+  tags ||--o{ note_tags : labels
+  notes ||--o{ note_links : "links from"
+  notes |o--o{ note_links : "links to"
+  notes ||--o{ time_entries : tracks
+  notes ||--o{ note_chunks : "is embedded as"
+```
+
+All tables are in the `kb` schema, defined in [`schema.ts`](server/routes/lakebase/schema.ts). The app creates them at startup if `kb` does not exist yet, or if the connecting role owns it.
+
+## Project structure
+
+```
+client/src/
+  pages/            Notes list and archive, note editor, assistant
+  components/       Markdown view, tag input, timer
+  lib/api.ts        All calls to the server
+server/
+  server.ts         Entry point
+  routes/lakebase/
+    kb-routes.ts          API routes and input validation
+    notes-service.ts      Notes, tags, links, embedding on save
+    time-service.ts       Timer and time entries
+    assistant-service.ts  Retrieval, prompt and citations
+    metadata.ts           SQL totals for the assistant
+    models.ts             Model Serving client
+    chunking.ts, wikilinks.ts
+    schema.ts             Database schema
+scripts/            Database grants and migrations
+databricks.yml      App, database and endpoint resources
+app.yaml            Start command and environment variables
+```
+
+## Setup
+
+### Prerequisites
+
+- Node.js **22.12 or newer** and npm
+- A recent [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/)
+- A Databricks workspace with Apps, Lakebase and Model Serving
+
+On Windows with WSL, install Node.js and the CLI **inside** the Linux distribution.
+
+### 1. Clone and install
 
 ```bash
-cp .env.example .env
-```
-
-Edit `.env` and set the environment variables you need:
-
-```env
-DATABRICKS_HOST=https://your-workspace.cloud.databricks.com
-DATABRICKS_APP_PORT=8000
-# ... other environment variables, depending on the plugins you use
-```
-
-#### Lakebase Configuration
-
-The Lakebase plugin requires additional environment variables for PostgreSQL connectivity. To learn how to configure the Lakebase plugin, see the [Lakebase plugin documentation](https://developers.databricks.com/docs/appkit/v0/plugins/lakebase).
-
-#### Model Serving Configuration
-
-The app calls two Model Serving endpoints. Set their names in `.env` for local development. When deployed, `app.yaml` injects them from the `embedding-endpoint` and `chat-endpoint` app resources in `databricks.yml`.
-
-```env
-EMBEDDING_ENDPOINT=databricks-gte-large-en
-CHAT_ENDPOINT=databricks-meta-llama-3-3-70b-instruct
-```
-
-Locally, the endpoints are called with your CLI profile (`DATABRICKS_CONFIG_PROFILE`). When deployed, they are called as the app's service principal.
-
-### CLI Authentication
-
-The Databricks CLI requires authentication to deploy and manage apps. Configure authentication using one of these methods:
-
-#### OAuth U2M
-
-Interactive browser-based authentication with short-lived tokens:
-
-```bash
-databricks auth login --host https://your-workspace.cloud.databricks.com
-```
-
-This will open your browser to complete authentication. The CLI saves credentials to `~/.databrickscfg`.
-
-#### Configuration Profiles
-
-Use multiple profiles for different workspaces:
-
-```ini
-[DEFAULT]
-host = https://dev-workspace.cloud.databricks.com
-
-[production]
-host = https://prod-workspace.cloud.databricks.com
-client_id = prod-client-id
-client_secret = prod-client-secret
-```
-
-Deploy using a specific profile:
-
-```bash
-databricks bundle deploy --profile production
-```
-
-**Note:** Personal Access Tokens (PATs) are legacy authentication. OAuth is strongly recommended for better security.
-
-## Getting Started
-
-### Install Dependencies
-
-```bash
+git clone https://github.com/iovcharov/databricks-lakabase-app.git
+cd databricks-lakabase-app
 npm install
 ```
 
-### Development
-
-Run the app in development mode with hot reload:
+### 2. Log in to your workspace
 
 ```bash
-npm run dev
+databricks auth login --host https://<your-workspace-url> --profile <profile>
+export DATABRICKS_CONFIG_PROFILE=<profile>
 ```
 
-The app will be available at the URL shown in the console output.
+### 3. Prepare Lakebase
 
-### Build
-
-Build both client and server for production:
-
-```bash
-npm run build
-```
-
-This creates:
-
-- `dist/server.js` - Compiled server bundle
-- `client/dist/` - Bundled client assets
-
-### Production
-
-Run the production build:
-
-```bash
-npm start
-```
-
-## Tests
-
-```bash
-npm test                      # unit tests
-KB_DB_TESTS=1 npm test        # also runs the metadata SQL tests against Lakebase (temp tables, rolled back)
-```
-
-The database tests use the connection settings in `.env` and your Databricks CLI login.
-
-## Code Quality
-
-There are a few commands to help you with code quality:
-
-```bash
-# Type checking
-npm run typecheck
-
-# Linting
-npm run lint
-npm run lint:fix
-
-# Formatting
-npm run format
-npm run format:fix
-```
-
-## Deployment with Databricks Asset Bundles
-
-### 1. Configure Bundle
-
-Update `databricks.yml` with your workspace settings:
-
-```yaml
-targets:
-  default:
-    workspace:
-      host: https://your-workspace.cloud.databricks.com
-```
-
-Make sure to replace all placeholder values in `databricks.yml` with your actual resource IDs.
-
-### 2. Enable pgvector
-
-The `vector` extension must exist in the Lakebase database. Run this once as a role with sufficient privileges:
+Create a Lakebase Postgres project in your workspace. Then open its SQL editor, select the `production` branch and the `databricks_postgres` database, and run:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
 
-### 3. Run database migrations
+### 4. Point the bundle at your resources
 
-The app's service principal doesn't own `kb`, so it can't alter tables. Before deploying a version that needs a new migration, run the scripts in [`scripts/migrations/`](scripts/migrations/) in order, as the owner of `kb`. They're safe to run more than once and keep existing data. Starting the app locally as the owner also applies them.
+Get your database resource name (the `name` field):
 
 ```bash
-psql "<connection string>" -f scripts/migrations/001_notes_completed_at.sql
+databricks postgres list-databases projects/<project-id>/branches/production -o json
 ```
 
-If a migration is missing, the deployed app logs `[kb] Column kb.notes.completed_at is missing`.
+In `databricks.yml`, replace these values with your own:
 
-### 4. Deploy
+```yaml
+targets:
+  default:
+    workspace:
+      host: https://<your-workspace-url>
+    variables:
+      postgres_branch: projects/<project-id>/branches/production
+      postgres_database: <database resource name>
+```
 
-Deploy and start the app with a single command:
+The model endpoints are set by the `embedding_endpoint` and `chat_endpoint` variables in the same file. Check under **Serving** that they exist in your workspace. A replacement embedding model must return 1024-dimensional vectors.
+
+### 5. Deploy
 
 ```bash
 databricks apps deploy
+databricks apps get myfirstdb-lakebase-app   # shows the app URL
 ```
 
-`databricks apps deploy` validates the project, deploys it, starts the app, and prints its URL.
+On first start, the app's service principal creates the `kb` schema and owns it.
 
-### 5. Grant the app's service principal access to `kb`
+> **Deploy before running locally.** If a local run creates `kb` first, your user owns it, and the deployed app needs extra grants (see [Troubleshooting](#troubleshooting)).
 
-The `kb` schema is created by whichever role starts the app first. If that was your user during local development, the app's service principal can't read it until you grant access. Run [`scripts/grant-app-sp.sql`](scripts/grant-app-sp.sql) as the schema owner, as described in the script's header. Re-run it if new tables are added by a role other than the service principal.
-
-Symptoms of missing grants: API calls return 500, and the app logs show `permission denied for schema kb`.
-
-### 6. Smoke test
-
-Create a note, link it to another note with `[[Title]]`, rename it, and ask the assistant a question.
-
-### Deploy to Production
-
-1. Configure the production target in `databricks.yml`
-2. Deploy to production:
+### 6. Run locally (optional)
 
 ```bash
-databricks apps deploy -t prod
+cp .env.example .env
+databricks postgres list-endpoints projects/<project-id>/branches/production -o json
 ```
 
-> **Restarting a stopped app:** apps stop after a period of inactivity. To start one again without redeploying, run `databricks apps start <APP_NAME>`.
+Set these values in `.env`:
 
-## Project Structure
+| Variable | Value |
+|---|---|
+| `DATABRICKS_CONFIG_PROFILE` | Your CLI profile (add this line) |
+| `DATABRICKS_HOST` | Your workspace URL |
+| `LAKEBASE_ENDPOINT` | The endpoint's `name` |
+| `PGHOST` | The endpoint's `status.hosts.host` |
+| `PGDATABASE` | `databricks_postgres` |
+| `PGPORT`, `PGSSLMODE` | `5432`, `require` |
+| `EMBEDDING_ENDPOINT`, `CHAT_ENDPOINT` | The serving endpoint names |
+| `DATABRICKS_APP_PORT` | `8000` |
 
+```bash
+npm run dev
 ```
-* client/          # React frontend
-  * src/           # Source code
-  * public/        # Static assets
-* server/          # Express backend
-  * server.ts      # Server entry point
-  * routes/lakebase/  # Knowledge-base API, schema, RAG and model client
-* scripts/         # grant-app-sp.sql (service principal grants for schema kb), migrations/
-* shared/          # Shared types
-* databricks.yml   # Bundle configuration
-* app.yaml         # App configuration
-* .env.example     # Environment variables example
+
+Open the URL shown in the terminal. Your user needs access to the data; the Lakebase project owner has it by default.
+
+## API
+
+| Method and path | Purpose |
+|---|---|
+| `GET /api/notes` | List notes. Query: `q`, `tags` (comma-separated), `priority`, `sort`, `status` |
+| `POST /api/notes` | Create a note |
+| `GET`, `PATCH`, `DELETE /api/notes/:id` | Read, update or delete a note |
+| `GET /api/notes/by-title/:title` | Find a note ID by title |
+| `POST /api/notes/:id/complete`, `/reopen` | Archive or restore a note |
+| `GET /api/tags` | Tags with counts. Query: `status` |
+| `GET`, `POST /api/notes/:id/time` | List or add time entries |
+| `POST /api/notes/:id/time/start`, `/stop` | Control the timer |
+| `PATCH`, `DELETE /api/time/:entryId` | Edit or delete a time entry |
+| `POST /api/assistant/ask` | Ask a question. Body: `question`, `history` |
+
+## Development
+
+```bash
+npm run typecheck
+npm test            # tests that need no database
+npm run build       # production build
 ```
 
-## Tech Stack
+To also test the metadata SQL against your Lakebase database, using temporary tables that are rolled back:
 
-- **Backend**: Node.js, Express
-- **Frontend**: React.js, TypeScript, Vite, Tailwind CSS, React Router
-- **UI Components**: Radix UI, shadcn/ui
-- **Databricks**: AppKit SDK
+```bash
+KB_DB_TESTS=1 npm test
+```
+
+## Troubleshooting
+
+**"List notes failed" or `permission denied for schema kb` in the logs.** Your user owns the schema. Run [`scripts/grant-app-sp.sql`](scripts/grant-app-sp.sql) as that user; the script's header explains how. The service principal ID is `service_principal_client_id` in `databricks apps get`.
+
+**Log says `kb.notes.completed_at is missing`.** If your user owns `kb`, run [`001_notes_completed_at.sql`](scripts/migrations/001_notes_completed_at.sql) as that user. The message can also appear before the grants above are applied.
+
+**`'appkit' is not recognized` or `UNC paths are not supported` in WSL.** The Windows version of npm is being used. Install Node.js inside WSL and check with `which node npm`.
+
+**"Model endpoint ... is unavailable".** Check the endpoint names under **Serving**, then read `databricks apps logs myfirstdb-lakebase-app`.
+
+**The app is stopped.** Run `databricks apps start myfirstdb-lakebase-app`.
+
+## Known limitations
+
+- No per-user data or permissions inside the app
+- Every question sends metadata for all notes, which suits a small knowledge base only
+- The 6 closest chunks are always used, with no relevance threshold
+- Embedding happens during save, so saving depends on the model's response time
+- Chat history is not stored
